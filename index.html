@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Block Blast клон</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; background: #1a1a2e;
+    font-family: system-ui, sans-serif; color: #eee; padding: 10px;
+  }
+  #game { display: flex; flex-direction: column; align-items: center; width: 100%; max-width: 500px; }
+  #score { font-size: 24px; font-weight: bold; margin-bottom: 10px; }
+  #grid {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px;
+    width: 90vmin; max-width: 400px; aspect-ratio: 1;
+    background: #16213e; padding: 4px; border-radius: 8px; touch-action: none;
+  }
+  .cell { background: #2a2a3a; border-radius: 4px; transition: background 0.1s; }
+  .cell.highlight { outline: 2px solid #fff; outline-offset: -2px; background: rgba(255,255,255,0.2); }
+  #tray { display: flex; justify-content: center; gap: 10px; margin-top: 15px; min-height: 130px; touch-action: none; }
+  .piece-container { width: 130px; height: 130px; display: flex; align-items: center; justify-content: center; }
+  .piece { display: grid; gap: 2px; transform: scale(0.5); transform-origin: center; touch-action: none; }
+  .piece-cell { width: 40px; height: 40px; border-radius: 4px; }
+  .piece-cell.empty { visibility: hidden; }
+  #game-over {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.8);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    z-index: 2000; color: white; font-size: 24px;
+  }
+  #game-over.hidden { display: none; }
+  #game-over button {
+    margin-top: 20px; padding: 10px 20px; font-size: 18px;
+    border: none; border-radius: 8px; background: #4e9af1; color: white; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div id="game">
+  <div id="score">Счёт: 0</div>
+  <div id="grid"></div>
+  <div id="tray"></div>
+</div>
+<div id="game-over" class="hidden">
+  <div>Игра окончена!</div>
+  <button id="restart-btn">Заново</button>
+</div>
+
+<script>
+const GRID_SIZE = 8;
+const CELL_SIZE = 40;
+const GAP = 2;
+
+const SHAPES = [
+  [[1]], [[1,1]], [[1],[1]], [[1,1,1]], [[1],[1],[1]],
+  [[1,1],[1,1]], [[1,1,1],[1,1,1],[1,1,1]],
+  [[1,0],[1,1]], [[0,1],[1,1]], [[1,1],[1,0]], [[1,1],[0,1]],
+  [[1,1,1],[0,1,0]], [[0,1,0],[1,1,1]],
+  [[1,1,0],[0,1,1]], [[0,1,1],[1,1,0]],
+  [[1,0,0],[1,1,1]], [[0,0,1],[1,1,1]],
+  [[1,1,1],[1,0,0]], [[1,1,1],[0,0,1]],
+  [[1,0,1],[1,1,1]], [[1,1,1],[1,0,1]],
+  [[1,1],[1,1],[1,1]], [[1,1,1],[1,1,1]]
+];
+
+const COLORS = ['#e94560','#f5a623','#50e3c2','#4a90e2','#9013fe','#f8e71c','#7ed321','#ff6b6b'];
+
+let grid = [], cellElements = [], score = 0, tray = [], pieceIdCounter = 0, currentDrag = null;
+const gridEl = document.getElementById('grid');
+const trayEl = document.getElementById('tray');
+const scoreEl = document.getElementById('score');
+const gameOverEl = document.getElementById('game-over');
+const restartBtn = document.getElementById('restart-btn');
+
+function trimMatrix(matrix) {
+  let top = 0, bottom = matrix.length - 1, left = 0, right = matrix[0].length - 1;
+  while (top <= bottom && matrix[top].every(v => v === 0)) top++;
+  while (bottom >= top && matrix[bottom].every(v => v === 0)) bottom--;
+  while (left <= right && matrix.every(row => row[left] === 0)) left++;
+  while (right >= left && matrix.every(row => row[right] === 0)) right--;
+  if (top > bottom || left > right) return [[1]];
+  const trimmed = [];
+  for (let r = top; r <= bottom; r++) trimmed.push(matrix[r].slice(left, right + 1));
+  return trimmed;
+}
+
+function generatePiece() {
+  const shape = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+  const matrix = trimMatrix(shape);
+  const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+  return { id: ++pieceIdCounter, matrix, color };
+}
+
+function createGrid() {
+  gridEl.innerHTML = '';
+  grid = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(0));
+  cellElements = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE));
+  for (let r = 0; r < GRID_SIZE; r++) {
+    for (let c = 0; c < GRID_SIZE; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      cell.dataset.row = r; cell.dataset.col = c;
+      gridEl.appendChild(cell);
+      cellElements[r][c] = cell;
+    }
+  }
+}
+
+function renderTray() {
+  trayEl.innerHTML = '';
+  tray.forEach(piece => {
+    const container = document.createElement('div');
+    container.className = 'piece-container';
+    const pieceEl = document.createElement('div');
+    pieceEl.className = 'piece';
+    const rows = piece.matrix.length, cols = piece.matrix[0].length;
+    pieceEl.style.gridTemplateColumns = `repeat(${cols}, ${CELL_SIZE}px)`;
+    pieceEl.style.gridTemplateRows = `repeat(${rows}, ${CELL_SIZE}px)`;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cell = document.createElement('div');
+        cell.className = 'piece-cell';
+        if (piece.matrix[r][c] === 1) {
+          cell.classList.add('filled');
+          cell.style.backgroundColor = piece.color;
+        } else cell.classList.add('empty');
+        pieceEl.appendChild(cell);
+      }
+    }
+    pieceEl.pieceData = piece;
+    pieceEl.dataset.id = piece.id;
+    container.appendChild(pieceEl);
+    trayEl.appendChild(container);
+  });
+}
+
+function updateScore() { scoreEl.textContent = `Счёт: ${score}`; }
+
+function clearHighlights() {
+  document.querySelectorAll('.cell.highlight').forEach(el => el.classList.remove('highlight'));
+}
+
+function onPointerDown(e) {
+  const pieceEl = e.target.closest('.piece');
+  if (!pieceEl) return;
+  e.preventDefault();
+  const piece = pieceEl.pieceData;
+  if (!piece) return;
+  const rect = pieceEl.getBoundingClientRect();
+  const scale = rect.width / pieceEl.offsetWidth;
+  const offsetX = (e.clientX - rect.left) / scale;
+  const offsetY = (e.clientY - rect.top) / scale;
+  const ghost = pieceEl.cloneNode(true);
+  ghost.style.transform = 'none';
+  ghost.style.position = 'fixed';
+  ghost.style.pointerEvents = 'none';
+  ghost.style.zIndex = '1000';
+  ghost.style.opacity = '0.8';
+  ghost.style.left = (e.clientX - offsetX) + 'px';
+  ghost.style.top = (e.clientY - offsetY) + 'px';
+  document.body.appendChild(ghost);
+  pieceEl.style.opacity = '0.3';
+  currentDrag = { piece, pieceEl, ghost, offsetX, offsetY, valid: false, row: -1, col: -1 };
+  document.addEventListener('pointermove', onPointerMove);
+  document.addEventListener('pointerup', onPointerUp);
+  document.addEventListener('pointercancel', onPointerUp);
+}
+
+function onPointerMove(e) {
+  if (!currentDrag) return;
+  e.preventDefault();
+  const { ghost, offsetX, offsetY } = currentDrag;
+  ghost.style.left = (e.clientX - offsetX) + 'px';
+  ghost.style.top = (e.clientY - offsetY) + 'px';
+  updateHighlight();
+}
+
+function updateHighlight() {
+  if (!currentDrag) return;
+  clearHighlights();
+  const { ghost, piece } = currentDrag;
+  const ghostRect = ghost.getBoundingClientRect();
+  const gridRect = gridEl.getBoundingClientRect();
+  const cellSize = (gridRect.width - (GRID_SIZE - 1) * GAP) / GRID_SIZE;
+  const step = cellSize + GAP;
+  const row = Math.round((ghostRect.top - gridRect.top) / step);
+  const col = Math.round((ghostRect.left - gridRect.left) / step);
+  const matrix = piece.matrix, rows = matrix.length, cols = matrix[0].length;
+  let valid = true;
+  if (row < 0 || row + rows > GRID_SIZE || col < 0 || col + cols > GRID_SIZE) valid = false;
+  else {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (matrix[r][c] === 1 && grid[row + r][col + c] === 1) { valid = false; break; }
+      }
+      if (!valid) break;
+    }
+  }
+  if (valid) {
+    currentDrag.valid = true; currentDrag.row = row; currentDrag.col = col;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (matrix[r][c] === 1) cellElements[row + r][col + c].classList.add('highlight');
+      }
+    }
+  } else {
+    currentDrag.valid = false; currentDrag.row = -1; currentDrag.col = -1;
+  }
+}
+
+function onPointerUp(e) {
+  if (!currentDrag) return;
+  e.preventDefault();
+  const { piece, pieceEl, ghost, valid, row, col } = currentDrag;
+  ghost.remove();
+  pieceEl.style.opacity = '';
+  document.removeEventListener('pointermove', onPointerMove);
+  document.removeEventListener('pointerup', onPointerUp);
+  document.removeEventListener('pointercancel', onPointerUp);
+  clearHighlights();
+  if (valid) {
+    const matrix = piece.matrix;
+    for (let r = 0; r < matrix.length; r++) {
+      for (let c = 0; c < matrix[0].length; c++) {
+        if (matrix[r][c] === 1) {
+          const tr = row + r, tc = col + c;
+          grid[tr][tc] = 1;
+          const cell = cellElements[tr][tc];
+          cell.classList.add('filled');
+          cell.style.backgroundColor = piece.color;
+        }
+      }
+    }
+    const idx = tray.findIndex(p => p.id === piece.id);
+    if (idx !== -1) tray.splice(idx, 1);
+    tray.push(generatePiece());
+    renderTray();
+    clearLines();
+    updateScore();
+    if (!canPlaceAnyPiece()) showGameOver();
+  }
+  currentDrag = null;
+}
+
+function clearLines() {
+  const rowsToClear = [], colsToClear = [];
+  for (let r = 0; r < GRID_SIZE; r++) if (grid[r].every(v => v === 1)) rowsToClear.push(r);
+  for (let c = 0; c < GRID_SIZE; c++) {
+    let full = true;
+    for (let r = 0; r < GRID_SIZE; r++) if (grid[r][c] === 0) { full = false; break; }
+    if (full) colsToClear.push(c);
+  }
+  const toClear = new Set();
+  for (let r of rowsToClear) for (let c = 0; c < GRID_SIZE; c++) toClear.add(`${r},${c}`);
+  for (let c of colsToClear) for (let r = 0; r < GRID_SIZE; r++) toClear.add(`${r},${c}`);
+  if (toClear.size === 0) return;
+  for (let key of toClear) {
+    const [r, c] = key.split(',').map(Number);
+    grid[r][c] = 0;
+    const cell = cellElements[r][c];
+    cell.classList.remove('filled');
+    cell.style.backgroundColor = '';
+  }
+  score += (rowsToClear.length + colsToClear.length) * 10;
+}
+
+function canPlaceAnyPiece() {
+  for (let piece of tray) {
+    const matrix = piece.matrix, rows = matrix.length, cols = matrix[0].length;
+    for (let r = 0; r <= GRID_SIZE - rows; r++) {
+      for (let c = 0; c <= GRID_SIZE - cols; c++) {
+        let ok = true;
+        for (let i = 0; i < rows; i++) {
+          for (let j = 0; j < cols; j++) {
+            if (matrix[i][j] === 1 && grid[r + i][c + j] === 1) { ok = false; break; }
+          }
+          if (!ok) break;
+        }
+        if (ok) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function showGameOver() { gameOverEl.classList.remove('hidden'); }
+function hideGameOver() { gameOverEl.classList.add('hidden'); }
+
+function restart() {
+  hideGameOver();
+  score = 0; updateScore();
+  createGrid();
+  tray = [];
+  for (let i = 0; i < 3; i++) tray.push(generatePiece());
+  renderTray();
+  currentDrag = null;
+}
+
+restartBtn.addEventListener('click', restart);
+trayEl.addEventListener('pointerdown', onPointerDown);
+restart();
+</script>
+</body>
+  </html>
